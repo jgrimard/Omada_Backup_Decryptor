@@ -94,10 +94,14 @@ controllers as well as software ones.
 |---|---|---|
 | 5.15.24.21 | OC200 v1 (hardware) | independent, 2026-08-07 |
 | 6.1.0.19 | OC200 v1 (hardware) | independent, 2026-08-07 |
+| 6.3.0.112 | OC200 v1 (hardware) | independent, 2026-12-10 |
 | 6.2.10.17 | software | this repo |
 
-Both hardware checks decrypted to gzip with a valid CRC32/ISIZE trailer and
-parsed as JSON (242,357 -> 1,329,200 bytes, and 496,475 -> 2,657,176 bytes).
+The 5.15.24.21 and 6.1.0.19 hardware checks decrypted to gzip with a valid
+CRC32/ISIZE trailer and parsed as JSON (242,357 -> 1,329,200 bytes, and
+496,475 -> 2,657,176 bytes).
+The 6.3.0.112 check used `omada_decrypt.py` from this repo unmodified: 364,441
+-> 1,947,486 bytes, with all 12 inner `v2#` values decrypted.
 
 ### Checking a candidate key without a controller
 
@@ -115,7 +119,8 @@ does write the OS byte as `0xFF`. Measured directly on OpenJDK 21, which emits
 Reverse-engineered from Omada Controller **v6.2.10.17** (classes
 `com.tplink.smb.omada.common.util.b.{j,m,a,i}`, decompiled from
 `backup-core-*.jar` / `omada-common-*.jar`). Tested against a v6.2.10.17
-controller backup, and independently against 5.15.24.21 and 6.1.0.19 — see
+controller backup, and independently against 5.15.24.21, 6.1.0.19 and
+6.3.0.112 — see
 [Verified versions](#verified-versions).
 
 ### Outer layer — the whole file
