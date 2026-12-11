@@ -98,10 +98,11 @@ controllers as well as software ones.
 | 6.2.10.17 | software | this repo |
 
 The 5.15.24.21 and 6.1.0.19 hardware checks decrypted to gzip with a valid
-CRC32/ISIZE trailer and parsed as JSON (242,357 -> 1,329,200 bytes, and
-496,475 -> 2,657,176 bytes).
+CRC32/ISIZE trailer and parsed as JSON (242,357 bytes of `.cfg` to 1,329,200
+bytes of JSON, and 496,475 bytes of `.cfg` to 2,657,176 bytes of JSON).
 The 6.3.0.112 check used `omada_decrypt.py` from this repo unmodified: 364,441
--> 1,947,486 bytes, with all 12 inner `v2#` values decrypted.
+bytes of `.cfg` to 1,947,486 bytes of JSON, with all 12 inner `v2#` values
+decrypted.
 
 ### Checking a candidate key without a controller
 
