@@ -38,7 +38,16 @@ python omada_decrypt.py backup.cfg
 python omada_decrypt.py backup.cfg out.json          # explicit output path
 python omada_decrypt.py backup.cfg --keep-encrypted  # leave "v2#" fields as-is
 python omada_decrypt.py backup.cfg --raw stream.gz   # stop after RC4 (raw gzip)
+python omada_decrypt.py backup.cfg --summary         # short report, no file
+python omada_decrypt.py --help                       # usage (also -h)
 ```
+
+`--summary` decrypts in memory and prints four `mainInfo` fields (`softVer`,
+`controllerType`, `backupLevel`, `backupItem`). It counts top-level keys and
+string values beginning with `v2#`. If `sites` is a list, it also reports its
+length. It writes no file, so it is a quick way to check that a backup you just
+took decrypts and reports the version you expect. Give it as the only argument
+after the file.
 
 ### Encrypt (edit and rebuild a `.cfg`)
 
