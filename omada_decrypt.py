@@ -18,6 +18,8 @@ site configuration (the "SDN backup file").
 Usage:
     python omada_decrypt.py <backup.cfg> [output.json]
     python omada_decrypt.py <backup.cfg> --raw out.bin   # raw RC4 output (gzip stream)
+    python omada_decrypt.py <backup.cfg> --summary   # short report, writes no file
+    python omada_decrypt.py --help                   # also -h
 """
 
 import sys
@@ -303,11 +305,60 @@ def decrypt(path):
     return gzip.decompress(gz), gz
 
 
+def summarize(doc):
+    """Short report on a decrypted backup: what it is, not what is in it."""
+    info = doc.get("mainInfo")
+    if not isinstance(info, dict):
+        info = {}
+    names = ("softVer", "controllerType", "backupLevel", "backupItem")
+    lines = []
+    for n in names:
+        v = info.get(n, "(not present)")
+        if isinstance(v, (dict, list)):
+            v = "(unexpected %s)" % type(v).__name__
+        lines.append("%s: %s" % (n, v))
+    sites = doc.get("sites")
+    if isinstance(sites, list):
+        lines.append("sites: %d" % len(sites))
+    lines.append("top-level keys: %d" % len(doc))
+    lines.append("'v2#' encrypted values: %d" % count_encrypted_fields(doc))
+    return "\n".join(lines)
+
+
+def count_encrypted_fields(obj):
+    count = 0
+    todo = [obj]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+        elif isinstance(item, str) and item.startswith(FIELD_PREFIX):
+            count += 1
+    return count
+
+
 def main(argv):
+    if len(argv) == 2 and argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if len(argv) < 2:
         print(__doc__)
         return 1
     path = argv[1]
+    if len(argv) == 3 and argv[2] == "--summary":
+        plain, _ = decrypt(path)
+        try:
+            doc = json.loads(plain.decode("utf-8"))
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            print("Not an Omada backup document (expected a JSON object).",
+                  file=sys.stderr)
+            return 1
+        print(summarize(doc))
+        return 0
     raw_mode = "--raw" in argv
     if raw_mode:
         out = argv[argv.index("--raw") + 1]
