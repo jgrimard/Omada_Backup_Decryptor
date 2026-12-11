@@ -17,6 +17,7 @@ site configuration (the "SDN backup file").
 
 Usage:
     python omada_decrypt.py <backup.cfg> [output.json]
+    python omada_decrypt.py <backup.cfg> [output.json] --keep-encrypted   # leave "v2#" fields as-is
     python omada_decrypt.py <backup.cfg> --raw out.bin   # raw RC4 output (gzip stream)
     python omada_decrypt.py <backup.cfg> --summary   # short report, writes no file
     python omada_decrypt.py --help                   # also -h
@@ -367,7 +368,9 @@ def main(argv):
             f.write(gz)
         print("Wrote raw RC4 output (gzip stream) to", out)
         return 0
-    out = argv[2] if len(argv) > 2 else path.rsplit(".", 1)[0] + ".json"
+    # output path: first argument after the file that is not a "--" flag
+    positional = [a for a in argv[2:] if not a.startswith("--")]
+    out = positional[0] if positional else path.rsplit(".", 1)[0] + ".json"
     keep_encrypted = "--keep-encrypted" in argv
     plain, _ = decrypt(path)
     print("Decrypted %d bytes of JSON -> %s" % (len(plain), out))
