@@ -36,7 +36,8 @@ python omada_decrypt.py backup.cfg
 # -> writes backup.json (pretty-printed, with inner "v2#" fields decrypted)
 
 python omada_decrypt.py backup.cfg out.json          # explicit output path
-python omada_decrypt.py backup.cfg --keep-encrypted  # leave "v2#" fields as-is
+python omada_decrypt.py backup.cfg --keep-encrypted  # leave "v2#" fields as-is (-> backup.json)
+python omada_decrypt.py backup.cfg out.json --keep-encrypted  # same, explicit output path
 python omada_decrypt.py backup.cfg --raw stream.gz   # stop after RC4 (raw gzip)
 python omada_decrypt.py backup.cfg --summary         # short report, no file
 python omada_decrypt.py --help                       # usage (also -h)
