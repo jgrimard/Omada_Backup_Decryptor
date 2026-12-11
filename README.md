@@ -29,6 +29,16 @@ years old — without touching your running controller.
 
 ## Usage
 
+### Getting the backup file
+
+Download a backup from the controller's web page under Backup & Restore. To do
+it from a script instead, see
+[issue #5](https://github.com/jgrimard/Omada_Backup_Decryptor/issues/5): a
+standalone downloader (Python 3.8+, standard library only, MIT licensed by its
+author) that uses the controller's private web API. It needs an administrator
+account, is not part of this project, and may stop working after any
+controller update.
+
 ### Decrypt
 
 ```sh
