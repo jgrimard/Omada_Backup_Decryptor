@@ -41,11 +41,15 @@ Usage:
     python omada_encrypt.py --selftest <original.cfg>    # round-trip validation
 """
 
+import io
+import os
 import sys
 import zlib
 import json
 import base64
 import struct
+import tempfile
+import contextlib
 
 import omada_decrypt as dec
 from omada_decrypt import (
@@ -216,12 +220,13 @@ def encrypt(path, encrypt_inner_fields=False):
 
     if isinstance(doc, dict) and METADATA_KEY in doc:
         paths = doc.pop(METADATA_KEY)
-        ksi = doc.get("systemSetting", {}).get("pbkdf2KeySaltIv")
-        if not (ksi and len(ksi) >= 96):
-            raise ValueError("METADATA_KEY present but no pbkdf2KeySaltIv to derive the field key")
-        key, iv = derive_field_key_iv(ksi)
-        n = reencrypt_by_paths(doc, key, iv, paths)
-        raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if paths:
+            ksi = doc.get("systemSetting", {}).get("pbkdf2KeySaltIv")
+            if not (ksi and len(ksi) >= 96):
+                raise ValueError("METADATA_KEY present but no pbkdf2KeySaltIv to derive the field key")
+            key, iv = derive_field_key_iv(ksi)
+            n = reencrypt_by_paths(doc, key, iv, paths)
+        raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     elif encrypt_inner_fields and isinstance(doc, dict):
         ksi = doc.get("systemSetting", {}).get("pbkdf2KeySaltIv")
         if ksi and len(ksi) >= 96:
@@ -241,6 +246,9 @@ def selftest(cfg_path):
        result must equal the original 'v2#' string (deterministic IV).
     2. Outer layer: re-encrypt the exact decrypted JSON and confirm the produced
        .cfg is byte-for-byte identical to the original file.
+    3. Default workflow: decrypt to a JSON file with omada_decrypt.py's default
+       options, encrypt that file back, and confirm the result is byte-for-byte
+       identical to the original file.
     """
     print("== Omada encryptor self-test ==")
     print("Source:", cfg_path)
@@ -288,6 +296,18 @@ def selftest(cfg_path):
             print("[--] field cipher: no 'v2#' values present to test")
     else:
         print("[--] field cipher: no pbkdf2KeySaltIv; skipped")
+
+    # ---- default decrypt -> encrypt, through files ----
+    with tempfile.TemporaryDirectory() as tmp:
+        json_path = os.path.join(tmp, "selftest.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            dec.main(["omada_decrypt.py", cfg_path, json_path])
+        rebuilt, _ = encrypt(json_path)
+    assert rebuilt == original_cfg, (
+        "default decrypt -> encrypt is not byte-identical (len %d vs %d)"
+        % (len(rebuilt), len(original_cfg)))
+    print("[OK] default workflow: decrypt -> encrypt reproduces the original "
+          ".cfg byte-for-byte")
 
     print("== ALL CHECKS PASSED ==")
     return 0

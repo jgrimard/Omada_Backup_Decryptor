@@ -71,8 +71,9 @@ python omada_encrypt.py --selftest backup.cfg        # round-trip validation
 ```
 
 The default decrypt appends a small `__omada_encrypted_fields__` marker to the
-JSON listing the paths of every field it decrypted. `omada_encrypt.py` reads
-that marker, re-encrypts exactly those fields, and strips the marker again — so
+JSON listing the paths of every field it decrypted (an empty list if there were
+none). `omada_encrypt.py` reads that marker, re-encrypts exactly those fields,
+strips the marker again and writes compact JSON as the controller does — so
 the normal workflow needs no flags:
 
 ```sh
@@ -264,7 +265,8 @@ key = PBKDF2-HMAC-SHA256("v0hGiXNmbzJdhMvx8BRMrg==" + seed, salt,
 The decrypted JSON can contain **plaintext** secrets — Wi-Fi PSKs, device admin
 passwords, RADIUS secrets — because the controller needs them in clear to push
 to devices. Treat the output as sensitive and don't commit real backups or
-their decrypted JSON to a repository.
+their decrypted JSON to a repository. `omada_encrypt.py --selftest` also
+writes the decrypted JSON to a temporary directory while it runs.
 
 The controller *login* password is **not** recoverable: it's stored as a
 one-way Apache Shiro salted hash (`$shiro1$SHA-256$...`), not encrypted, so no
