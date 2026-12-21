@@ -85,6 +85,11 @@ python omada_encrypt.py backup.json new.cfg      # re-encrypt, fields restored
 If you decrypted with `--keep-encrypted`, there's no marker and the `v2#` values
 are already present, so encrypt simply passes them through.
 
+`omada_encrypt.py` refuses input that is not valid JSON or not a JSON object,
+and writes no file. A backup is always a JSON object, and a controller given a
+file it cannot parse may clear its settings first: see
+[Restoring a rebuilt backup](#restoring-a-rebuilt-backup).
+
 **Byte-identical round-trip.** Re-encrypting an *unmodified* decrypt reproduces
 the original `.cfg` exactly — same length, same SHA-256 (verified on multiple
 v6.2.10.17 backups). See [Byte-identical output](#byte-identical-output) for why

@@ -198,6 +198,11 @@ def encrypt_json_bytes(json_bytes):
     return rc4(build_rc4_key(), java_gzip(json_bytes))
 
 
+def _refuse_constant(name):
+    """parse_constant hook: Python accepts NaN and Infinity, but JSON does not."""
+    raise ValueError("contains %s" % name)
+
+
 def encrypt(path, encrypt_inner_fields=False):
     """Build a .cfg from a JSON file.
 
@@ -209,14 +214,19 @@ def encrypt(path, encrypt_inner_fields=False):
       3. Else the JSON is passed through unchanged (already-encrypted / keep-
          encrypted form).
 
+    Input that is not a JSON object, or that holds NaN or Infinity, is refused
+    with ValueError: a backup is always a JSON object, and those are not JSON.
+
     Returns (cfg_bytes, fields_encrypted)."""
     with open(path, "rb") as f:
         raw = f.read()
     n = 0
     try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        doc = None
+        doc = json.loads(raw.decode("utf-8"), parse_constant=_refuse_constant)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError("%s is not valid JSON (%s); nothing written" % (path, e))
+    if not isinstance(doc, dict):
+        raise ValueError("%s is not a JSON object; nothing written" % path)
 
     if isinstance(doc, dict) and METADATA_KEY in doc:
         paths = doc.pop(METADATA_KEY)
@@ -232,7 +242,7 @@ def encrypt(path, encrypt_inner_fields=False):
         if ksi and len(ksi) >= 96:
             key, iv = derive_field_key_iv(ksi)
             doc, n = encrypt_fields(doc, key, iv, SENSITIVE_FIELD_NAMES)
-        raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
     return encrypt_json_bytes(raw), n
 
@@ -328,7 +338,11 @@ def main(argv):
     positional = [a for a in argv[2:] if not a.startswith("--")]
     out = positional[0] if positional else path.rsplit(".", 1)[0] + ".cfg"
 
-    data, n = encrypt(path, encrypt_inner_fields=encrypt_inner)
+    try:
+        data, n = encrypt(path, encrypt_inner_fields=encrypt_inner)
+    except ValueError as e:
+        print("Error: %s" % e, file=sys.stderr)
+        return 1
     with open(out, "wb") as f:
         f.write(data)
     if n:
