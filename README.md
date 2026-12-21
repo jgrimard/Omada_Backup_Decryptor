@@ -71,8 +71,9 @@ python omada_encrypt.py --selftest backup.cfg        # round-trip validation
 ```
 
 The default decrypt appends a small `__omada_encrypted_fields__` marker to the
-JSON listing the paths of every field it decrypted. `omada_encrypt.py` reads
-that marker, re-encrypts exactly those fields, and strips the marker again — so
+JSON listing the paths of every field it decrypted (an empty list if there were
+none). `omada_encrypt.py` reads that marker, re-encrypts exactly those fields,
+strips the marker again and writes compact JSON as the controller does — so
 the normal workflow needs no flags:
 
 ```sh
@@ -84,13 +85,50 @@ python omada_encrypt.py backup.json new.cfg      # re-encrypt, fields restored
 If you decrypted with `--keep-encrypted`, there's no marker and the `v2#` values
 are already present, so encrypt simply passes them through.
 
+`omada_encrypt.py` refuses input that is not valid JSON or not a JSON object,
+and writes no file. A backup is always a JSON object, and a controller given a
+file it cannot parse may clear its settings first: see
+[Restoring a rebuilt backup](#restoring-a-rebuilt-backup).
+
 **Byte-identical round-trip.** Re-encrypting an *unmodified* decrypt reproduces
 the original `.cfg` exactly — same length, same SHA-256 (verified on multiple
 v6.2.10.17 backups). See [Byte-identical output](#byte-identical-output) for why
-this works. Restoring a rebuilt `.cfg` into a live controller has not been
-tested, so use at your own risk.
+this works. Before restoring a rebuilt `.cfg`, read
+[Restoring a rebuilt backup](#restoring-a-rebuilt-backup), and use at your own
+risk.
 
 Requires Python 3.6+.
+
+## Restoring a rebuilt backup
+
+Restoring has been tested on one controller only: Omada Network Application
+6.3.0.112 (the software controller), offline, with a made-up site and no
+adopted devices, using the controller's own Restore. It restored an unchanged
+backup rebuilt as pretty-printed JSON, and edited backups written as compact
+JSON (the form the controller writes) in which one DHCP reservation was
+changed, one was added and one was removed. Each edit showed up on the
+controller as written, and the other settings that were read back had not
+changed. Other versions, hardware controllers and Migration Import were not
+tested.
+
+What else that controller did, going by its replies and its log:
+
+- It stopped a restore when the backup carried a different controller ID,
+  before clearing its settings.
+- A file with a damaged length field in the gzip trailer restored normally.
+- It accepted a second reservation for a MAC address that already had one, at
+  an address in no network. The reservation showed up as written and was
+  marked abnormal.
+
+**Keep the original backup.** In the test, a damaged file whose JSON did not
+parse (one byte flipped, tried once) was refused only after the controller had
+cleared its settings, and its rollback did not bring back the site's networks
+and DHCP reservations. Restoring the original backup did. So start from a
+fresh backup, keep the original apart, and give the rebuilt `.cfg` a different
+name (`python omada_encrypt.py backup.json` writes `backup.cfg`). A spare
+controller is a safer place to try an edited file, but on 6.3.0.112 its
+Restore refused a backup made on another controller and pointed to Migration
+Import, which was not tested with an edited file.
 
 ## What you get
 
@@ -232,7 +270,8 @@ key = PBKDF2-HMAC-SHA256("v0hGiXNmbzJdhMvx8BRMrg==" + seed, salt,
 The decrypted JSON can contain **plaintext** secrets — Wi-Fi PSKs, device admin
 passwords, RADIUS secrets — because the controller needs them in clear to push
 to devices. Treat the output as sensitive and don't commit real backups or
-their decrypted JSON to a repository.
+their decrypted JSON to a repository. `omada_encrypt.py --selftest` also
+writes the decrypted JSON to a temporary directory while it runs.
 
 The controller *login* password is **not** recoverable: it's stored as a
 one-way Apache Shiro salted hash (`$shiro1$SHA-256$...`), not encrypted, so no

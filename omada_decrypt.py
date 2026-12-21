@@ -386,14 +386,16 @@ def main(argv):
     try:
         doc = json.loads(plain.decode("utf-8"))
         ksi = doc.get("systemSetting", {}).get("pbkdf2KeySaltIv")
+        paths = []
         if ksi and len(ksi) >= 96:
             key, iv = derive_field_key_iv(ksi)
             doc, paths = decrypt_fields(doc, key, iv)
-            if paths:
-                doc[METADATA_KEY] = paths   # let omada_encrypt.py reverse this
             print("Decrypted %d 'v2#' inner field value(s)." % len(paths))
         else:
             print("No pbkdf2KeySaltIv found; inner fields left as-is.")
+        # Always written, even when empty, so omada_encrypt.py knows to undo
+        # this pass and write compact JSON again.
+        doc[METADATA_KEY] = paths
         with open(out, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=2)
         print("Preview:", json.dumps(doc.get("mainInfo", {}))[:200])
