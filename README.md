@@ -87,10 +87,42 @@ are already present, so encrypt simply passes them through.
 **Byte-identical round-trip.** Re-encrypting an *unmodified* decrypt reproduces
 the original `.cfg` exactly — same length, same SHA-256 (verified on multiple
 v6.2.10.17 backups). See [Byte-identical output](#byte-identical-output) for why
-this works. Restoring a rebuilt `.cfg` into a live controller has not been
-tested, so use at your own risk.
+this works. Before restoring a rebuilt `.cfg`, read
+[Restoring a rebuilt backup](#restoring-a-rebuilt-backup), and use at your own
+risk.
 
 Requires Python 3.6+.
+
+## Restoring a rebuilt backup
+
+Restoring has been tested on one controller only: Omada Network Application
+6.3.0.112 (the software controller), offline, with a made-up site and no
+adopted devices, using the controller's own Restore. It restored an unchanged
+backup rebuilt as pretty-printed JSON, and edited backups written as compact
+JSON (the form the controller writes) in which one DHCP reservation was
+changed, one was added and one was removed. Each edit showed up on the
+controller as written, and the other settings that were read back had not
+changed. Other versions, hardware controllers and Migration Import were not
+tested.
+
+What else that controller did, going by its replies and its log:
+
+- It stopped a restore when the backup carried a different controller ID,
+  before clearing its settings.
+- A file with a damaged length field in the gzip trailer restored normally.
+- It accepted a second reservation for a MAC address that already had one, at
+  an address in no network. The reservation showed up as written and was
+  marked abnormal.
+
+**Keep the original backup.** In the test, a damaged file whose JSON did not
+parse (one byte flipped, tried once) was refused only after the controller had
+cleared its settings, and its rollback did not bring back the site's networks
+and DHCP reservations. Restoring the original backup did. So start from a
+fresh backup, keep the original apart, and give the rebuilt `.cfg` a different
+name (`python omada_encrypt.py backup.json` writes `backup.cfg`). A spare
+controller is a safer place to try an edited file, but on 6.3.0.112 its
+Restore refused a backup made on another controller and pointed to Migration
+Import, which was not tested with an edited file.
 
 ## What you get
 
