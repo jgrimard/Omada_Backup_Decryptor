@@ -15,10 +15,16 @@ TEA-decrypted (Tiny Encryption Algorithm, 64 rounds, key `a`); the remaining
 After RC4 + GZIP you get a UTF-8 JSON document containing the controller /
 site configuration (the "SDN backup file").
 
+Controllers from v6.4 on use a different outer layer (reverse-engineered from
+v6.4.0.57, com.tplink.smb.omada.backup.core.d.c), detected by its magic bytes:
+    "OBK2" + 0x01 + nonce[12] + AES-256-GCM( GZIP( JSON ) ) + tag[16]
+with key = SHA-256( RC4( "omada-backup-aes-gcm-key-seed" ) ) using the RC4 key
+above, and no associated data.
+
 Usage:
     python omada_decrypt.py <backup.cfg> [output.json]
     python omada_decrypt.py <backup.cfg> [output.json] --keep-encrypted   # leave "v2#" fields as-is
-    python omada_decrypt.py <backup.cfg> --raw out.bin   # raw RC4 output (gzip stream)
+    python omada_decrypt.py <backup.cfg> --raw out.bin   # decrypted gzip stream
     python omada_decrypt.py <backup.cfg> --summary   # short report, writes no file
     python omada_decrypt.py --help                   # also -h
 """
@@ -154,6 +160,10 @@ PBKDF2_PREFIX = b"v0hGiXNmbzJdhMvx8BRMrg=="
 # "v2#"-encrypted, so omada_encrypt.py can re-encrypt exactly those fields. Each
 # path is a list of dict-key (str) / list-index (int) segments from the root.
 METADATA_KEY = "__omada_encrypted_fields__"
+
+# Key appended to the decrypted JSON describing the .cfg it came from, so that
+# omada_encrypt.py can write the same format (and nonce) back.
+SOURCE_KEY = "__omada_source__"
 
 # --- minimal AES-128 (decrypt only) so the script stays dependency-free ---
 _SBOX = bytes.fromhex(
@@ -293,9 +303,109 @@ def decrypt_fields(obj, key, iv, path=()):
     return obj, []
 
 
+# --- outer layer since v6.4: "OBK2" + AES-256-GCM -------------------------
+
+OBK2_HEADER = b"OBK2\x01"          # magic + format version
+OBK2_KEY_SEED = b"omada-backup-aes-gcm-key-seed"
+
+
+def _aes256_encryptor(key):
+    """Return a function that encrypts one block, given and returned as an int.
+
+    Table-based, unlike the AES-128 code above: a backup is ~20,000 blocks."""
+    def sub_word(x):
+        return int.from_bytes(bytes(_SBOX[b] for b in x.to_bytes(4, "big")), "big")
+
+    w = [int.from_bytes(key[i:i + 4], "big") for i in range(0, 32, 4)]
+    for i in range(8, 60):
+        t = w[i - 1]
+        if i % 8 == 0:
+            t = sub_word(((t << 8) | (t >> 24)) & MASK) ^ (_RCON[i // 8 - 1] << 24)
+        elif i % 8 == 4:
+            t = sub_word(t)
+        w.append(w[i - 8] ^ t)
+
+    # SubBytes + MixColumns for each of the 4 byte positions in a column
+    tables = [[(_mul(v, 2) << 24) | (v << 16) | (v << 8) | _mul(v, 3) for v in _SBOX]]
+    for _ in range(3):
+        tables.append([((x >> 8) | (x << 24)) & MASK for x in tables[-1]])
+    t0, t1, t2, t3 = tables
+
+    def encrypt_block(block):
+        s = [((block >> (96 - 32 * i)) & MASK) ^ w[i] for i in range(4)]
+        for rnd in range(4, 56, 4):
+            s = [t0[s[i] >> 24] ^ t1[(s[(i + 1) % 4] >> 16) & 0xFF]
+                 ^ t2[(s[(i + 2) % 4] >> 8) & 0xFF] ^ t3[s[(i + 3) % 4] & 0xFF]
+                 ^ w[rnd + i] for i in range(4)]
+        out = 0
+        for i in range(4):                          # last round: no MixColumns
+            x = (s[i] & 0xFF000000) | (s[(i + 1) % 4] & 0xFF0000) \
+                | (s[(i + 2) % 4] & 0xFF00) | (s[(i + 3) % 4] & 0xFF)
+            out = (out << 32) | (sub_word(x) ^ w[56 + i])
+        return out
+    return encrypt_block
+
+
+def _ghash(h, data):
+    """GHASH of ciphertext `data` (no associated data) under hash key `h`."""
+    powers = []                                     # h * x^0 .. h * x^127
+    for _ in range(128):
+        powers.append(h)
+        h = (h >> 1) ^ (0xE1 << 120 if h & 1 else 0)
+    tables = []                                     # one per byte of the block
+    for pos in range(0, 128, 8):
+        t = [0] * 256
+        for bit in range(8):
+            for n in range(1 << bit, 2 << bit):
+                t[n] = t[n - (1 << bit)] ^ powers[pos + 7 - bit]
+        tables.append(t)
+    y = 0
+    for off in range(0, len(data) + 16, 16):
+        block = data[off:off + 16].ljust(16, b"\0")
+        if off >= len(data):                        # final block: length in bits
+            block = (len(data) * 8).to_bytes(16, "big")
+        y ^= int.from_bytes(block, "big")
+        z = 0
+        for t, b in zip(tables, y.to_bytes(16, "big")):
+            z ^= t[b]
+        y = z
+    return y
+
+
+def obk2_crypt(nonce, data, decrypting):
+    """AES-256-GCM with the OBK2 key. Returns (output, tag)."""
+    key = hashlib.sha256(rc4(build_rc4_key(), OBK2_KEY_SEED)).digest()
+    encrypt_block = _aes256_encryptor(key)
+    ctr = int.from_bytes(nonce, "big") << 32
+    stream = b"".join(encrypt_block(ctr + 2 + n).to_bytes(16, "big")
+                      for n in range((len(data) + 15) // 16))
+    out = bytes(a ^ b for a, b in zip(data, stream))
+    digest = _ghash(encrypt_block(0), data if decrypting else out)
+    return out, (digest ^ encrypt_block(ctr + 1)).to_bytes(16, "big")
+
+
+def describe_source(path, plain, doc):
+    """SOURCE_KEY record for the .cfg at `path`, whose exact JSON is `plain`."""
+    with open(path, "rb") as f:
+        enc = f.read()
+    obk2 = enc.startswith(OBK2_HEADER)
+    return {
+        "format": "obk2" if obk2 else "rc4",
+        "softVer": doc.get("mainInfo", {}).get("softVer"),
+        "nonce": enc[5:17].hex() if obk2 else None,
+        "jsonSha256": hashlib.sha256(plain).hexdigest(),
+        "cfgSha256": hashlib.sha256(enc).hexdigest(),
+    }
+
+
 def decrypt(path):
     with open(path, "rb") as f:
         enc = f.read()
+    if enc.startswith(OBK2_HEADER):
+        gz, tag = obk2_crypt(enc[5:17], enc[17:-16], decrypting=True)
+        if tag != enc[-16:]:
+            raise ValueError("OBK2 authentication tag mismatch: damaged file or wrong key.")
+        return gzip.decompress(gz), gz
     key = build_rc4_key()
     gz = rc4(key, enc)
     if gz[:2] != b"\x1f\x8b":
@@ -366,7 +476,7 @@ def main(argv):
         _, gz = decrypt(path)
         with open(out, "wb") as f:
             f.write(gz)
-        print("Wrote raw RC4 output (gzip stream) to", out)
+        print("Wrote decrypted gzip stream to", out)
         return 0
     # output path: first argument after the file that is not a "--" flag
     positional = [a for a in argv[2:] if not a.startswith("--")]
@@ -394,6 +504,7 @@ def main(argv):
             print("Decrypted %d 'v2#' inner field value(s)." % len(paths))
         else:
             print("No pbkdf2KeySaltIv found; inner fields left as-is.")
+        doc[SOURCE_KEY] = describe_source(path, plain, doc)
         with open(out, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=2)
         print("Preview:", json.dumps(doc.get("mainInfo", {}))[:200])
