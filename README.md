@@ -22,8 +22,8 @@ years old — without touching your running controller.
 - **Re-encrypts** edited JSON back into a valid `.cfg` (`omada_encrypt.py`).
 - **Lossless round-trip** — decrypt records which fields it decrypted, so
   encrypt restores them automatically with no flags or guesswork.
-- **No dependencies** — pure Python 3 standard library (RC4, TEA, AES-128-CBC
-  and PBKDF2 are all included or come from the stdlib).
+- **No dependencies** — pure Python 3 standard library (RC4, TEA, AES-128-CBC,
+  AES-256-GCM and PBKDF2 are all included or come from the stdlib).
 - Works offline; the keys are embedded in the file format itself, not tied to
   your controller.
 
@@ -48,7 +48,7 @@ python omada_decrypt.py backup.cfg
 python omada_decrypt.py backup.cfg out.json          # explicit output path
 python omada_decrypt.py backup.cfg --keep-encrypted  # leave "v2#" fields as-is (-> backup.json)
 python omada_decrypt.py backup.cfg out.json --keep-encrypted  # same, explicit output path
-python omada_decrypt.py backup.cfg --raw stream.gz   # stop after RC4 (raw gzip)
+python omada_decrypt.py backup.cfg --raw stream.gz   # stop after the outer layer (raw gzip)
 python omada_decrypt.py backup.cfg --summary         # short report, no file
 python omada_decrypt.py --help                       # usage (also -h)
 ```
@@ -106,7 +106,7 @@ schedules, and so on.
 
 ## Verified versions
 
-The key is unchanged across every controller checked so far — including a full
+The RC4 key is unchanged across every controller checked so far — including a full
 major version below the one this was reverse-engineered from, and on hardware
 controllers as well as software ones.
 
@@ -116,6 +116,7 @@ controllers as well as software ones.
 | 6.1.0.19 | OC200 v1 (hardware) | independent, 2026-08-07 |
 | 6.3.0.112 | OC200 v1 (hardware) | independent, 2026-12-10 |
 | 6.2.10.17 | software | this repo |
+| 6.4.0.57 (AES-GCM format) | OC200 (hardware) | independent, 2027-01-01 |
 
 The 5.15.24.21 and 6.1.0.19 hardware checks decrypted to gzip with a valid
 CRC32/ISIZE trailer and parsed as JSON (242,357 bytes of `.cfg` to 1,329,200
@@ -126,7 +127,7 @@ decrypted.
 
 ### Checking a candidate key without a controller
 
-Every backup begins with the same ten ciphertext bytes, `a5 5e 94 e7 5e e5 c8
+Every backup up to v6.3 begins with the same ten ciphertext bytes, `a5 5e 94 e7 5e e5 c8
 e7 b5 36`, because Java's gzip header is constant and the keystream is static.
 XOR-ing the two yields keystream `ba d5 9c e7 5e e5 c8 e7 b5 c9`, so any
 candidate key can be checked in microseconds without decrypting anything.
@@ -144,7 +145,7 @@ controller backup, and independently against 5.15.24.21, 6.1.0.19 and
 6.3.0.112 — see
 [Verified versions](#verified-versions).
 
-### Outer layer — the whole file
+### Outer layer — the whole file (up to v6.3)
 
 ```
 .cfg file  =  RC4( GZIP( JSON ) )
@@ -166,6 +167,24 @@ Encryption (`omada_encrypt.py`) is the exact inverse: GZIP the JSON, then RC4
 with the same key (RC4 is symmetric). The inner `v2#` fields are re-encrypted
 with the forward AES-128/CBC path; because the IV is *derived* (not random),
 re-encrypting a value reproduces its original ciphertext byte-for-byte.
+
+### Outer layer — v6.4 and later
+
+Reverse-engineered from v6.4.0.57 (`com.tplink.smb.omada.backup.core.d.c` in
+`backup-core-6.4.0.57.jar`):
+
+```
+.cfg file  =  "OBK2" + 0x01 + nonce[12] + AES-256-GCM( GZIP( JSON ) ) + tag[16]
+key        =  SHA-256( RC4( "omada-backup-aes-gcm-key-seed" ) )
+```
+
+The RC4 here uses the same static key as the older format, so this key is the
+same in every controller as well. There is no associated data. The JSON and its
+inner `v2#` fields are unchanged.
+
+Only 6.3.0.112 (old format) and 6.4.0.57 (new format) have been checked, so the
+exact version that switched is an assumption. Decryption does not depend on it:
+it looks at the `OBK2` magic bytes.
 
 ### Byte-identical output
 
