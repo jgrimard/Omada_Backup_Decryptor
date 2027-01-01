@@ -22,6 +22,8 @@ years old — without touching your running controller.
 - **Re-encrypts** edited JSON back into a valid `.cfg` (`omada_encrypt.py`).
 - **Lossless round-trip** — decrypt records which fields it decrypted, so
   encrypt restores them automatically with no flags or guesswork.
+- Handles both backup formats — RC4 (up to v6.3) and AES-256-GCM (v6.4 and
+  later) — detected automatically.
 - **No dependencies** — pure Python 3 standard library (RC4, TEA, AES-128-CBC,
   AES-256-GCM and PBKDF2 are all included or come from the stdlib).
 - Works offline; the keys are embedded in the file format itself, not tied to
@@ -64,7 +66,7 @@ after the file.
 
 ```sh
 python omada_encrypt.py backup.json
-# -> writes backup.cfg (re-encrypts "v2#" fields, then GZIP + RC4)
+# -> writes backup.cfg (re-encrypts "v2#" fields, then GZIP + RC4 or AES-GCM)
 
 python omada_encrypt.py backup.json out.cfg          # explicit output path
 python omada_encrypt.py --selftest backup.cfg        # round-trip validation
@@ -84,9 +86,18 @@ python omada_encrypt.py backup.json new.cfg      # re-encrypt, fields restored
 If you decrypted with `--keep-encrypted`, there's no marker and the `v2#` values
 are already present, so encrypt simply passes them through.
 
+A second marker, `__omada_source__`, records the backup's format, controller
+version and (for v6.4+) nonce. `omada_encrypt.py` writes the same format back and
+strips the marker. If the version in the JSON no longer matches the recorded one,
+or there is no version at all, it refuses rather than write the wrong format.
+Without this marker, the format follows `mainInfo.softVer`.
+
 **Byte-identical round-trip.** Re-encrypting an *unmodified* decrypt reproduces
 the original `.cfg` exactly — same length, same SHA-256 (verified on multiple
-v6.2.10.17 backups). See [Byte-identical output](#byte-identical-output) for why
+v6.2.10.17 backups, and on 6.3.0.112 and 6.4.0.57). Undoing an edit gives the
+original file back too, even after encrypting and decrypting in between. This
+needs a Python built with classic zlib, and for v6.4+ a JSON that was not made
+with `--keep-encrypted`. See [Byte-identical output](#byte-identical-output) for why
 this works. Restoring a rebuilt `.cfg` into a live controller has not been
 tested, so use at your own risk.
 
@@ -186,6 +197,10 @@ Only 6.3.0.112 (old format) and 6.4.0.57 (new format) have been checked, so the
 exact version that switched is an assumption. Decryption does not depend on it:
 it looks at the `OBK2` magic bytes.
 
+The controller picks a random nonce for each backup. `omada_encrypt.py` reuses the
+original's, even for edited JSON, so that the same bytes mean the same contents.
+Reusing a GCM nonce is unsafe with a secret key, but this key is not secret.
+
 ### Byte-identical output
 
 Re-encrypting an unmodified decrypt reproduces the original `.cfg` **exactly**.
@@ -198,13 +213,16 @@ Three details make this work:
    byte-for-byte.
 2. **DEFLATE.** Java's `Deflater` is a JNI wrapper around the same zlib that
    Python's `zlib` uses, so at the default level **6** the compressed stream is
-   identical bit-for-bit.
+   identical bit-for-bit. Some newer Python builds use zlib-ng instead, which
+   compresses differently: the content is the same, but the bytes are not. Check
+   with `python -c "import zlib; print(zlib.ZLIB_RUNTIME_VERSION)"`.
 3. **GZIP framing.** Java's `GZIPOutputStream` writes `MTIME = 0` and the OS
    byte as `0xFF` ("unknown"). Python's `gzip` module writes a different OS
    byte, so `omada_encrypt.py` frames the gzip header/trailer by hand to match.
 
 The inner `v2#` fields reproduce exactly because their AES IV is derived, not
-random (see above). Net result: `encrypt(decrypt(x)) == x` at the byte level.
+random (see above), and the v6.4+ nonce is carried over in the JSON. Net result:
+`encrypt(decrypt(x)) == x` at the byte level.
 
 > The only assumption is that the controller compressed at zlib's default
 > level 6 — which is what `GZIPOutputStream` uses unless told otherwise, and

@@ -161,6 +161,10 @@ PBKDF2_PREFIX = b"v0hGiXNmbzJdhMvx8BRMrg=="
 # path is a list of dict-key (str) / list-index (int) segments from the root.
 METADATA_KEY = "__omada_encrypted_fields__"
 
+# Key appended to the decrypted JSON describing the .cfg it came from, so that
+# omada_encrypt.py can write the same format (and nonce) back.
+SOURCE_KEY = "__omada_source__"
+
 # --- minimal AES-128 (decrypt only) so the script stays dependency-free ---
 _SBOX = bytes.fromhex(
     "637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0"
@@ -380,6 +384,20 @@ def obk2_crypt(nonce, data, decrypting):
     return out, (digest ^ encrypt_block(ctr + 1)).to_bytes(16, "big")
 
 
+def describe_source(path, plain, doc):
+    """SOURCE_KEY record for the .cfg at `path`, whose exact JSON is `plain`."""
+    with open(path, "rb") as f:
+        enc = f.read()
+    obk2 = enc.startswith(OBK2_HEADER)
+    return {
+        "format": "obk2" if obk2 else "rc4",
+        "softVer": doc.get("mainInfo", {}).get("softVer"),
+        "nonce": enc[5:17].hex() if obk2 else None,
+        "jsonSha256": hashlib.sha256(plain).hexdigest(),
+        "cfgSha256": hashlib.sha256(enc).hexdigest(),
+    }
+
+
 def decrypt(path):
     with open(path, "rb") as f:
         enc = f.read()
@@ -486,6 +504,7 @@ def main(argv):
             print("Decrypted %d 'v2#' inner field value(s)." % len(paths))
         else:
             print("No pbkdf2KeySaltIv found; inner fields left as-is.")
+        doc[SOURCE_KEY] = describe_source(path, plain, doc)
         with open(out, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=2)
         print("Preview:", json.dumps(doc.get("mainInfo", {}))[:200])

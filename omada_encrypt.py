@@ -5,7 +5,16 @@ Omada Controller backup (.cfg) encryptor -- the inverse of omada_decrypt.py.
 Reverse-engineered from TP-Link Omada Controller v6.2.10.17. Produces a .cfg
 file that the controller's restore routine accepts:
 
-    RC4( GZIP( JSON ) )
+    RC4( GZIP( JSON ) )                                        up to v6.3
+    "OBK2" + 0x01 + nonce + AES-256-GCM( GZIP( JSON ) ) + tag  since v6.4
+
+omada_decrypt.py records which one the backup used, and its nonce, under
+"__omada_source__" in the JSON; the same are used again here. The nonce is
+reused even for edited JSON, so that undoing an edit gives the original file
+back. GCM normally forbids that, but this key is identical in every controller
+and so protects nothing. If the JSON no longer has the controller version it was
+decrypted with, encryption is refused. Without the record (--keep-encrypted),
+the format follows the controller version.
 
 The RC4 key is identical to the one used for decryption (RC4 is symmetric), so
 the crypto primitives are imported from omada_decrypt.py. The only genuinely new
@@ -41,16 +50,22 @@ Usage:
     python omada_encrypt.py --selftest <original.cfg>    # round-trip validation
 """
 
+import re
 import sys
+import gzip
 import zlib
 import json
 import base64
 import struct
+import hashlib
 
 import omada_decrypt as dec
 from omada_decrypt import (
     FIELD_PREFIX,
     METADATA_KEY,
+    SOURCE_KEY,
+    OBK2_HEADER,
+    obk2_crypt,
     build_rc4_key,
     rc4,
     derive_field_key_iv,
@@ -178,7 +193,8 @@ def java_gzip(data, level=6):
     """GZIP `data` byte-for-byte like Java's GZIPOutputStream.
 
     Java's Deflater is a JNI wrapper around the same zlib that Python uses, so at
-    the default level (6) the DEFLATE stream is identical. The only header
+    the default level (6) the DEFLATE stream is identical (unless Python was
+    built with zlib-ng, which compresses differently). The only header
     difference is the OS byte: Java writes 0xFF ("unknown") and MTIME 0, whereas
     Python's gzip module writes a different OS byte -- so we frame it by hand.
     """
@@ -189,9 +205,34 @@ def java_gzip(data, level=6):
     return header + deflate + trailer
 
 
-def encrypt_json_bytes(json_bytes):
-    """JSON bytes -> RC4(GZIP(json)), byte-identical to a controller export."""
-    return rc4(build_rc4_key(), java_gzip(json_bytes))
+def encrypt_gzip_bytes(gz, fmt="rc4", nonce=None):
+    """GZIP stream -> .cfg bytes. Without a nonce, one is derived from `gz`."""
+    if fmt == "rc4":
+        return rc4(build_rc4_key(), gz)
+    nonce = nonce or hashlib.sha256(gz).digest()[:12]
+    return OBK2_HEADER + nonce + b"".join(obk2_crypt(nonce, gz, decrypting=False))
+
+
+def encrypt_json_bytes(json_bytes, fmt="rc4", nonce=None):
+    """JSON bytes -> .cfg bytes, byte-identical to a controller export."""
+    return encrypt_gzip_bytes(java_gzip(json_bytes), fmt, nonce)
+
+
+def choose_format(doc, source):
+    """Return "rc4" or "obk2", or raise ValueError rather than guess wrong."""
+    info = doc.get("mainInfo") if isinstance(doc, dict) else None
+    ver = info.get("softVer") if isinstance(info, dict) else None
+    m = re.match(r"(\d+)\.(\d+)", str(ver))
+    if not m:
+        raise ValueError("no controller version (mainInfo.softVer) in the JSON")
+    if not source:
+        return "obk2" if (int(m.group(1)), int(m.group(2))) >= (6, 4) else "rc4"
+    if ver != source["softVer"]:
+        raise ValueError("the JSON says controller version %s, but it was decrypted "
+                         "from a %s backup" % (ver, source["softVer"]))
+    if source["format"] not in ("rc4", "obk2"):
+        raise ValueError("unknown source format %r" % source["format"])
+    return source["format"]
 
 
 def encrypt(path, encrypt_inner_fields=False):
@@ -205,14 +246,21 @@ def encrypt(path, encrypt_inner_fields=False):
       3. Else the JSON is passed through unchanged (already-encrypted / keep-
          encrypted form).
 
-    Returns (cfg_bytes, fields_encrypted)."""
+    The outer format comes from choose_format().
+
+    Returns (cfg_bytes, fields_encrypted, note)."""
     with open(path, "rb") as f:
         raw = f.read()
     n = 0
     try:
         doc = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        doc = None
+    except ValueError as e:
+        raise ValueError("the input is not valid JSON (%s)" % e)
+
+    source = doc.pop(SOURCE_KEY, None) if isinstance(doc, dict) else None
+    fmt = choose_format(doc, source)
+    if source:
+        raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     if isinstance(doc, dict) and METADATA_KEY in doc:
         paths = doc.pop(METADATA_KEY)
@@ -229,7 +277,17 @@ def encrypt(path, encrypt_inner_fields=False):
             doc, n = encrypt_fields(doc, key, iv, SENSITIVE_FIELD_NAMES)
         raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
-    return encrypt_json_bytes(raw), n
+    if not source:
+        return encrypt_json_bytes(raw, fmt), n, "%s format" % fmt
+    data = encrypt_json_bytes(raw, fmt, bytes.fromhex(source["nonce"] or ""))
+    if hashlib.sha256(data).hexdigest() == source["cfgSha256"]:
+        note = "byte-identical to the source .cfg"
+    elif hashlib.sha256(raw).hexdigest() != source["jsonSha256"]:
+        note = "content differs from the source .cfg"
+    else:
+        note = "same content as the source .cfg, compressed differently by zlib %s" \
+            % zlib.ZLIB_RUNTIME_VERSION
+    return data, n, "%s format, %s" % (fmt, note)
 
 
 # --- self-test / round-trip validation -----------------------------------
@@ -240,7 +298,9 @@ def selftest(cfg_path):
     1. AES forward path: decrypt every 'v2#' value and re-encrypt it; the
        result must equal the original 'v2#' string (deterministic IV).
     2. Outer layer: re-encrypt the exact decrypted JSON and confirm the produced
-       .cfg is byte-for-byte identical to the original file.
+       .cfg is byte-for-byte identical to the original file. If only the
+       compressed bytes differ (Python built with zlib-ng), check the encryption
+       and the decompressed content separately instead.
     """
     print("== Omada encryptor self-test ==")
     print("Source:", cfg_path)
@@ -250,12 +310,21 @@ def selftest(cfg_path):
 
     # ---- outer-layer byte-identity ----
     plain_keep, gz = dec.decrypt(cfg_path)        # exact JSON bytes (v2# intact)
-    rebuilt = encrypt_json_bytes(plain_keep)      # our RC4(GZIP(json))
-    assert rebuilt == original_cfg, (
-        "rebuilt .cfg is not byte-identical (len %d vs %d)"
-        % (len(rebuilt), len(original_cfg)))
-    print("[OK] outer layer: rebuilt .cfg is BYTE-IDENTICAL to the original "
-          "(%d bytes)" % len(original_cfg))
+    fmt, nonce = "rc4", None
+    if original_cfg.startswith(OBK2_HEADER):
+        fmt, nonce = "obk2", original_cfg[5:17]
+    rebuilt = encrypt_json_bytes(plain_keep, fmt, nonce)
+    if rebuilt == original_cfg:
+        print("[OK] outer layer: rebuilt .cfg is BYTE-IDENTICAL to the original "
+              "(%d bytes)" % len(original_cfg))
+    else:
+        assert encrypt_gzip_bytes(gz, fmt, nonce) == original_cfg, (
+            "re-encrypted gzip stream is not byte-identical")
+        assert gzip.decompress(java_gzip(plain_keep)) == plain_keep, (
+            "recompressed JSON does not decompress to the same content")
+        print("[OK] outer layer: encryption is byte-identical and content is the "
+              "same, but zlib %s compresses differently (len %d vs %d)"
+              % (zlib.ZLIB_RUNTIME_VERSION, len(rebuilt), len(original_cfg)))
 
     # ---- field cipher round trip ----
     doc = json.loads(plain_keep.decode("utf-8"))
@@ -308,12 +377,17 @@ def main(argv):
     positional = [a for a in argv[2:] if not a.startswith("--")]
     out = positional[0] if positional else path.rsplit(".", 1)[0] + ".cfg"
 
-    data, n = encrypt(path, encrypt_inner_fields=encrypt_inner)
+    try:
+        data, n, note = encrypt(path, encrypt_inner_fields=encrypt_inner)
+    except ValueError as e:
+        print("Refused, nothing written: %s." % e, file=sys.stderr)
+        return 1
     with open(out, "wb") as f:
         f.write(data)
     if n:
         print("Re-encrypted %d inner field value(s)." % n)
-    print("Wrote %d bytes -> %s" % (len(data), out))
+    print("Wrote %d bytes -> %s (%s)" % (len(data), out, note))
+    print("SHA-256:", hashlib.sha256(data).hexdigest())
     return 0
 
 
